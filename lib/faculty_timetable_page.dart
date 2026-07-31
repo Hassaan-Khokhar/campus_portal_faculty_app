@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'manage_schedule_page.dart';
+import 'models/slot_model.dart';
+import 'providers/faculty_timetable_provider.dart';
 
 class FacultyTimetablePage extends StatefulWidget {
   const FacultyTimetablePage({super.key});
@@ -17,36 +20,60 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
 
   final List<String> _days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
 
-  // Mock Data
-  Map<String, List<SlotData>> _weeklySchedule = {
-    "Mon": [], // Empty day
-    "Tue": [],
-    "Wed": [
-      SlotData(
-        startTime: "08:30 AM",
-        endTime: "10:00 AM",
-        title: "Intro to Computing",
-        room: "Lab 1",
-        batch: "BCS-1A",
-        type: SlotType.classSession,
-      ),
-      SlotData(
-        startTime: "10:00 AM",
-        endTime: "11:30 AM",
-        title: "",
-        room: "Faculty Office",
-        batch: "",
-        type: SlotType.officeHour,
-      ),
-    ],
-    "Thu": [],
-    "Fri": [],
-  };
-
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: _days.length, vsync: this);
+
+    // Auto-select today's tab
+    final todayIndex = _getTodayIndex();
+    if (todayIndex >= 0) _tabController.index = todayIndex;
+
+    // Load timetable from Supabase
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Provider.of<FacultyTimetableProvider>(context, listen: false).loadSchedule();
+    });
+  }
+
+  int _getTodayIndex() {
+    final weekday = DateTime.now().weekday; // 1=Mon, 5=Fri
+    if (weekday >= 1 && weekday <= 5) return weekday - 1;
+    return 0; // Default to Mon on weekends
+  }
+
+  String _getTodayAbbr() {
+    const abbrs = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    final wd = DateTime.now().weekday;
+    if (wd >= 1 && wd <= 5) return abbrs[wd - 1];
+    return '';
+  }
+
+  /// Parse "08:30 AM" format to a comparable DateTime (today's date)
+  DateTime? _parseTime(String timeStr) {
+    try {
+      timeStr = timeStr.trim().toUpperCase();
+      final parts = timeStr.split(' '); // ["08:30", "AM"]
+      if (parts.length != 2) return null;
+      final timeParts = parts[0].split(':'); // ["08", "30"]
+      int hour = int.parse(timeParts[0]);
+      int minute = int.parse(timeParts[1]);
+      final isPM = parts[1] == 'PM';
+      if (isPM && hour != 12) hour += 12;
+      if (!isPM && hour == 12) hour = 0;
+      final now = DateTime.now();
+      return DateTime(now.year, now.month, now.day, hour, minute);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _isCurrentSlot(String day, SlotData slot) {
+    if (day != _getTodayAbbr()) return false;
+    final start = _parseTime(slot.startTime);
+    final end = _parseTime(slot.endTime);
+    if (start == null || end == null) return false;
+    final now = DateTime.now();
+    return now.isAfter(start) && now.isBefore(end);
   }
 
   @override
@@ -57,6 +84,9 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
 
   @override
   Widget build(BuildContext context) {
+    final provider = Provider.of<FacultyTimetableProvider>(context);
+    final weeklySchedule = provider.weeklySchedule;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FA),
       appBar: AppBar(
@@ -104,23 +134,25 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
           ),
         ),
       ),
-      body: TabBarView(
-        controller: _tabController,
-        children: _days.map((day) => _buildDayView(day)).toList(),
-      ),
+      body: provider.isLoading
+          ? const Center(child: CircularProgressIndicator(color: Color(0xFF00897B)))
+          : TabBarView(
+              controller: _tabController,
+              children: _days.map((day) => _buildDayView(day, weeklySchedule)).toList(),
+            ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () async {
           final updatedSchedule = await Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (context) => ManageSchedulePage(initialSchedule: _weeklySchedule),
+              builder: (context) => ManageSchedulePage(initialSchedule: weeklySchedule),
             ),
           );
 
+          // updatedSchedule is returned only when saved successfully from ManageSchedulePage
           if (updatedSchedule != null) {
-            setState(() {
-              _weeklySchedule = updatedSchedule;
-            });
+            // Refresh from provider (already updated by ManageSchedulePage)
+            Provider.of<FacultyTimetableProvider>(context, listen: false).loadSchedule();
           }
         },
         backgroundColor: _facultyColor,
@@ -130,8 +162,8 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
     );
   }
 
-  Widget _buildDayView(String day) {
-    List<SlotData> slots = _weeklySchedule[day] ?? [];
+  Widget _buildDayView(String day, Map<String, List<SlotData>> weeklySchedule) {
+    List<SlotData> slots = weeklySchedule[day] ?? [];
 
     if (slots.isEmpty) {
       return _buildEmptyState();
@@ -141,12 +173,13 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
       padding: const EdgeInsets.all(20),
       itemCount: slots.length,
       itemBuilder: (context, index) {
-        return _buildTimelineCard(slots[index], isLast: index == slots.length - 1);
+        final isCurrent = _isCurrentSlot(day, slots[index]);
+        return _buildTimelineCard(slots[index], isLast: index == slots.length - 1, isCurrent: isCurrent);
       },
     );
   }
 
-  Widget _buildTimelineCard(SlotData slot, {required bool isLast}) {
+  Widget _buildTimelineCard(SlotData slot, {required bool isLast, bool isCurrent = false}) {
     Color accentColor;
     IconData icon;
 
@@ -176,11 +209,15 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
               children: [
                 Text(
                   slot.startTime,
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: isCurrent ? _facultyColor : Colors.black87,
+                  ),
                 ),
                 Text(
                   slot.endTime,
-                  style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                  style: TextStyle(color: isCurrent ? _facultyColor.withOpacity(0.6) : Colors.grey[500], fontSize: 12),
                 ),
               ],
             ),
@@ -191,13 +228,19 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
           Column(
             children: [
               Container(
-                width: 12,
-                height: 12,
+                width: isCurrent ? 16 : 12,
+                height: isCurrent ? 16 : 12,
                 decoration: BoxDecoration(
-                  color: accentColor,
+                  color: isCurrent ? _facultyColor : accentColor,
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.white, width: 2),
-                  boxShadow: [BoxShadow(color: accentColor.withOpacity(0.3), blurRadius: 4)],
+                  boxShadow: [
+                    BoxShadow(
+                      color: (isCurrent ? _facultyColor : accentColor).withOpacity(isCurrent ? 0.6 : 0.3),
+                      blurRadius: isCurrent ? 8 : 4,
+                      spreadRadius: isCurrent ? 2 : 0,
+                    ),
+                  ],
                 ),
               ),
               Expanded(
@@ -216,12 +259,18 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
               child: Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: isCurrent ? _facultyColor.withOpacity(0.06) : Colors.white,
                   borderRadius: BorderRadius.circular(12),
                   boxShadow: [
-                    BoxShadow(color: Colors.grey.withOpacity(0.05), blurRadius: 8, offset: const Offset(0, 4)),
+                    BoxShadow(
+                      color: isCurrent ? _facultyColor.withOpacity(0.15) : Colors.grey.withOpacity(0.05),
+                      blurRadius: isCurrent ? 12 : 8,
+                      offset: const Offset(0, 4),
+                    ),
                   ],
-                  border: Border(left: BorderSide(color: accentColor, width: 4)),
+                  border: isCurrent
+                      ? Border.all(color: _facultyColor.withOpacity(0.4), width: 1.5)
+                      : Border(left: BorderSide(color: accentColor, width: 4)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -229,7 +278,6 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        // FIX: Use Expanded to prevent overflow if title is long
                         Expanded(
                           child: Text(
                             slot.type == SlotType.officeHour ? "Office Hour" : slot.title,
@@ -239,7 +287,17 @@ class _FacultyTimetablePageState extends State<FacultyTimetablePage>
                           ),
                         ),
                         const SizedBox(width: 8),
-                        Icon(icon, size: 20, color: accentColor.withOpacity(0.5)),
+                        if (isCurrent)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: _facultyColor,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Text("NOW", style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1)),
+                          )
+                        else
+                          Icon(icon, size: 20, color: accentColor.withOpacity(0.5)),
                       ],
                     ),
                     if (slot.type == SlotType.classSession) ...[

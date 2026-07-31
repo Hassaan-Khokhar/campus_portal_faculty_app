@@ -1,36 +1,7 @@
 import 'package:flutter/material.dart';
-
-// --- Shared Models ---
-enum SlotType { classSession, breakTime, officeHour, busy, free }
-
-class SlotData {
-  String startTime;
-  String endTime;
-  String title;
-  String room;
-  String batch;
-  SlotType type;
-
-  SlotData({
-    required this.startTime,
-    required this.endTime,
-    required this.title,
-    required this.room,
-    required this.batch,
-    required this.type,
-  });
-
-  factory SlotData.empty() {
-    return SlotData(
-      startTime: "09:00 AM",
-      endTime: "10:30 AM",
-      title: "",
-      room: "",
-      batch: "",
-      type: SlotType.officeHour,
-    );
-  }
-}
+import 'package:provider/provider.dart';
+import 'models/slot_model.dart';
+import 'providers/faculty_timetable_provider.dart';
 
 class ManageSchedulePage extends StatefulWidget {
   final Map<String, List<SlotData>> initialSchedule;
@@ -48,15 +19,28 @@ class _ManageSchedulePageState extends State<ManageSchedulePage>
   final Color _facultyColor = const Color(0xFF00897B);
   final List<String> _days = ["Mon", "Tue", "Wed", "Thu", "Fri"];
 
+  // Max slots per day
+  static const int _maxSlotsPerDay = 8;
+
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: _days.length, vsync: this);
-    _schedule = Map.from(widget.initialSchedule); 
+    // Deep copy the initial schedule so we don't mutate the original
+    _schedule = {};
+    for (final day in widget.initialSchedule.keys) {
+      _schedule[day] = List.from(widget.initialSchedule[day] ?? []);
+    }
+    // Ensure all days exist
+    for (final day in _days) {
+      _schedule.putIfAbsent(day, () => []);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final provider = Provider.of<FacultyTimetableProvider>(context);
+
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FA),
       appBar: AppBar(
@@ -72,12 +56,18 @@ class _ManageSchedulePageState extends State<ManageSchedulePage>
           onPressed: () => Navigator.pop(context),
         ),
         actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(context, _schedule); // Return updated data
-            },
-            child: Text("SAVE", style: TextStyle(color: _facultyColor, fontWeight: FontWeight.bold)),
-          )
+          provider.isSaving
+              ? const Padding(
+                  padding: EdgeInsets.all(16.0),
+                  child: SizedBox(
+                    width: 20, height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF00897B)),
+                  ),
+                )
+              : TextButton(
+                  onPressed: () => _handleSave(provider),
+                  child: Text("SAVE", style: TextStyle(color: _facultyColor, fontWeight: FontWeight.bold)),
+                ),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(60),
@@ -108,6 +98,93 @@ class _ManageSchedulePageState extends State<ManageSchedulePage>
         controller: _tabController,
         children: _days.map((day) => _buildDayEditor(day)).toList(),
       ),
+    );
+  }
+
+  // --- SAVE HANDLER ---
+  Future<void> _handleSave(FacultyTimetableProvider provider) async {
+    // Validate and Auto-sort slots by start time before saving
+    for (final day in _schedule.keys) {
+      final slots = _schedule[day] ?? [];
+      
+      // 1. Sort
+      slots.sort((a, b) {
+        final tA = _parseTime(a.startTime);
+        final tB = _parseTime(b.startTime);
+        final minA = tA.hour * 60 + tA.minute;
+        final minB = tB.hour * 60 + tB.minute;
+        return minA.compareTo(minB);
+      });
+
+      // 2. Validate
+      for (int i = 0; i < slots.length; i++) {
+        final current = slots[i];
+        final startT = _parseTime(current.startTime);
+        final endT = _parseTime(current.endTime);
+        final startMin = startT.hour * 60 + startT.minute;
+        final endMin = endT.hour * 60 + endT.minute;
+
+        if (startMin >= endMin) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("Error on $day: End time must be after start time."), backgroundColor: Colors.red),
+          );
+          return;
+        }
+
+        if (i < slots.length - 1) {
+          final next = slots[i + 1];
+          final nextStartT = _parseTime(next.startTime);
+          final nextStartMin = nextStartT.hour * 60 + nextStartT.minute;
+
+          if (endMin > nextStartMin) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text("Error on $day: Slots cannot overlap."), backgroundColor: Colors.red),
+            );
+            return;
+          }
+        }
+      }
+    }
+
+    final error = await provider.saveSchedule(_schedule);
+
+    if (!mounted) return;
+
+    if (error == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text("Timetable saved successfully!"),
+          backgroundColor: _facultyColor,
+        ),
+      );
+      Navigator.pop(context, _schedule); // Return data to trigger refresh
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  SlotData _createDefaultSlot(BuildContext context) {
+    final now = TimeOfDay.now();
+    int endHour = now.hour + 1;
+    int endMinute = now.minute + 30;
+    if (endMinute >= 60) {
+      endMinute -= 60;
+      endHour += 1;
+    }
+    if (endHour >= 24) {
+      endHour -= 24;
+    }
+    final end = TimeOfDay(hour: endHour, minute: endMinute);
+
+    return SlotData(
+      startTime: now.format(context),
+      endTime: end.format(context),
+      title: "",
+      room: "",
+      batch: "",
+      type: SlotType.officeHour,
     );
   }
 
@@ -144,19 +221,30 @@ class _ManageSchedulePageState extends State<ManageSchedulePage>
           child: SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
-              onPressed: () {
-                setState(() {
-                  if (_schedule[day] == null) _schedule[day] = [];
-                  _schedule[day]!.add(SlotData.empty());
-                });
-              },
+              onPressed: slots.length >= _maxSlotsPerDay
+                  ? null // Disable button when max reached
+                  : () {
+                      setState(() {
+                        if (_schedule[day] == null) _schedule[day] = [];
+                        _schedule[day]!.add(_createDefaultSlot(context));
+                      });
+                    },
               style: ElevatedButton.styleFrom(
                 backgroundColor: _facultyColor,
+                disabledBackgroundColor: Colors.grey[300],
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
-              icon: const Icon(Icons.add, color: Colors.white),
-              label: const Text("Add New Slot", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              icon: Icon(
+                slots.length >= _maxSlotsPerDay ? Icons.block : Icons.add,
+                color: Colors.white,
+              ),
+              label: Text(
+                slots.length >= _maxSlotsPerDay
+                    ? "Max $_maxSlotsPerDay Slots Reached"
+                    : "Add New Slot (${slots.length}/$_maxSlotsPerDay)",
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
             ),
           ),
         ),
@@ -195,7 +283,22 @@ class _ManageSchedulePageState extends State<ManageSchedulePage>
             Row(
               children: [
                 Expanded(
-                  child: _buildTimePickerField("Start", slot.startTime, (val) => setState(() => slot.startTime = val)),
+                  child: _buildTimePickerField("Start", slot.startTime, (val) {
+                    setState(() {
+                      slot.startTime = val;
+                      // Auto-update end time to 1.5h later
+                      final start = _parseTime(val);
+                      int endHour = start.hour + 1;
+                      int endMinute = start.minute + 30;
+                      if (endMinute >= 60) {
+                        endMinute -= 60;
+                        endHour += 1;
+                      }
+                      if (endHour >= 24) endHour -= 24;
+                      final end = TimeOfDay(hour: endHour, minute: endMinute);
+                      slot.endTime = end.format(context);
+                    });
+                  }),
                 ),
                 const SizedBox(width: 10),
                 Expanded(

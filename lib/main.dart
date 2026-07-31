@@ -5,6 +5,7 @@ import 'faculty_login_page.dart';
 import 'providers/faculty_auth_provider.dart';
 import 'providers/faculty_dashboard_provider.dart';
 import 'providers/faculty_lost_found_provider.dart';
+import 'providers/faculty_timetable_provider.dart';
 import 'providers/notice_provider.dart';
 import 'supabaseconfig.dart';
 
@@ -22,6 +23,7 @@ void main() async {
     ChangeNotifierProvider(create: (_) => FacultyDashboardProvider()),
     ChangeNotifierProvider(create: (_) => NoticeProvider()),
     ChangeNotifierProvider(create: (_) => FacultyLostFoundProvider()),
+    ChangeNotifierProvider(create: (_) => FacultyTimetableProvider()),
   ],
   child: const FacultyApp(),
 ),
